@@ -1,13 +1,13 @@
 import { db } from "../../config/index.js";
 export type Account = { id: string; name: string };
 const select = { id: true, name: true } as const;
-export async function identify(uid: string) {
+export async function identify(uid: string, initialName?: string) {
   const user = await db.msUser.findUnique({ where: { uid }, select });
   return (
     user ??
     db.msUser.upsert({
       where: { uid },
-      create: { uid },
+      create: initialName ? { uid, name: initialName } : { uid },
       update: { uid },
       select,
     })

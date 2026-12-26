@@ -22,7 +22,11 @@ export async function verify(token: string) {
     const claims = await auth.verifyIdToken(token);
     if (!["google.com", "password"].includes(claims.firebase.sign_in_provider))
       throw new Error();
-    return { uid: claims.uid, email: claims.email ?? null };
+    return {
+      uid: claims.uid,
+      email: claims.email ?? null,
+      name: typeof claims.name === "string" ? claims.name : null,
+    };
   } catch {
     throw new AppError("Sesi tidak valid atau kedaluwarsa.", 401);
   }

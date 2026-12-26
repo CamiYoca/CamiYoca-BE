@@ -5,6 +5,7 @@ import express from "express";
 import request from "supertest";
 import { createApp } from "../src/app.js";
 import { db } from "../src/config/index.js";
+import { defaultDisplayName } from "../src/modules/account/account.service.js";
 import { roomRouter, Rooms } from "../src/modules/index.js";
 import { AppError } from "../src/utils/index.js";
 const settings = {
@@ -15,6 +16,15 @@ const settings = {
   tagDistance: 1,
   swap: false,
 };
+test("defaultDisplayName derives clean player name from Google name or email", () => {
+  assert.equal(
+    defaultDisplayName("Andrian Pratama", "andrian@gmail.com"),
+    "Andrian",
+  );
+  assert.equal(defaultDisplayName(null, "kiran.dev@example.com"), "Kiran");
+  assert.equal(defaultDisplayName("VeryLongPlayerName", null), "VeryLongPl");
+  assert.equal(defaultDisplayName(null, null), undefined);
+});
 test("protected API never accepts missing credentials or malformed JSON", async () => {
   const http = request(createApp());
   await http.get("/api/v1/me").expect(401);
