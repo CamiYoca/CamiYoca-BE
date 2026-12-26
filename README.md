@@ -1,6 +1,6 @@
 # CamiYoca API
 
-Server Express 5, TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/CamiYoca-FE) mewajibkan login Firebase. Pemain membuat room di server, bergabung dengan kode atau pindai QR, lalu mengirim posisi GPS perangkat selama pertandingan.
+Server Express 5, Socket.IO (WebSocket), TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase, dukungan WebSocket, dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/CamiYoca-FE) mewajibkan login Firebase. REST API melayani autentikasi, profil, dan statistik, sedangkan WebSocket (`wss://camiyoca-be.yanzz.dev/socket.io`) melayani lobi, lokasi GPS, radar, tag, voting, hasil ronde, dan Main Lagi secara real-time.
 
 ## Menjalankan dan menguji
 
@@ -27,9 +27,28 @@ Setel `FIREBASE_PROJECT_ID` sesuai `project_info.project_id` pada konfigurasi ap
 - Ketiganya menghasilkan `{success:true,data:{id,name,email,played,wins,tags}}`. Email diambil dari token, tidak disimpan di database. Pemulihan sandi melalui Firebase di Android.
 - Respons gagal mengikuti `{success:false,message}`. Status 401 untuk token hilang atau tidak sah, 403 untuk hak akses, 404 untuk room yang tidak ada, 409 untuk konflik permainan, dan 503 bila Firebase belum disetel. Tidak ada akses anonim ke room.
 
-## Permainan
+## Permainan (WebSocket Real-Time & REST)
 
-Gunakan `https://camiyoca-be.yanzz.dev/api/v1`. Semua operasi di bawah memakai JSON. Contoh badan `POST /rooms` untuk host berikut memakai koordinat ilustratif.
+Klien Android terhubung lewat WebSocket murni (`transports: ["websocket"]`) ke `wss://camiyoca-be.yanzz.dev/socket.io` dengan token Firebase di `auth.token` (atau header `Authorization: Bearer <ID_TOKEN>`, tidak pernah di query URL). Setiap event klien memakai acknowledgement RPC `{ok:true,data}` atau `{ok:false,status,message}`, dan server langsung mengirim proyeksi privat masing-masing pemain lewat push event:
+
+| Event WebSocket | Arah | Kegunaan |
+| --- | --- | --- |
+| `room:current` | Klien → Server | Pulihkan room aktif milik akun setelah koneksi pulih atau aplikasi dibuka ulang. |
+| `room:create` | Klien → Server | Buat lobi baru dengan pengaturan zona dan mode. |
+| `room:join` | Klien → Server | Gabung ke lobi lewat `{code}` dan kirim pembaruan instan ke anggota lain. |
+| `room:get` | Klien → Server | Ambil status terbaru room `{code}` sekaligus berlangganan pembaruan. |
+| `room:ready` | Klien → Server | Ubah status siap `{code, ready}` secara real-time. |
+| `room:settings` | Klien → Server | Host mengubah pengaturan `{code, settings}`. |
+| `room:kick` | Klien → Server | Host mengeluarkan anggota `{code, targetId}`. |
+| `room:start` | Klien → Server | Host memulai ronde `{code}` dan mendorong peran privat ke tiap pemain. |
+| `room:action` | Klien → Server | Kirim aksi `{code, action}` (GPS, radar, tag, thaw, misi, lapor, voting). |
+| `room:leave` | Klien → Server | Keluar dari lobi atau ronde aktif `{code}`. |
+| `room:rematch` | Klien → Server | Buat atau gabung lobi **Main Lagi** memakai kode ronde sebelumnya `{code}`. |
+| `room:state` | Server → Klien | Push snapshot privat terbaru saat anggota berubah, aksi terjadi, ronde berdetak, atau hasil selesai. |
+| `room:kicked` | Server → Klien | Notifikasi instan saat pemain dikeluarkan host dari lobi. |
+| `room:closed` | Server → Klien | Notifikasi saat lobi kedaluwarsa karena tidak aktif. |
+
+Endpoint REST `/api/v1/rooms` tetap tersedia sebagai kompatibilitas dan memakai mesin aturan `Rooms` yang sama. Semua operasi memakai JSON. Contoh badan `room:create` / `POST /rooms` untuk host berikut memakai koordinat ilustratif.
 
 ```json
 {"mode":"classic","radius":100,"lat":-6.2,"lng":106.8,"tagDistance":2,"swap":false}

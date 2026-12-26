@@ -30,15 +30,57 @@ const settingsSchema = z.strictObject({
   swap: z.boolean(),
 });
 type Seat = { id: string; name: string; ready: boolean; avatar: number };
+export type RoomEvent =
+  | { type: "updated"; code: string; now: number; origin?: string }
+  | { type: "tick"; code: string; now: number }
+  | {
+      type: "kicked";
+      code: string;
+      targetId: string;
+      now: number;
+      origin?: string;
+    }
+  | {
+      type: "closed";
+      code: string;
+      reason: "expired";
+      memberIds: string[];
+    };
 type Room = {
   code: string;
   hostId: string;
   settings: Settings;
   members: Seat[];
   updated: number;
+  finalNotified?: boolean;
   next?: Room;
   round?: { id: string; game: Game; saved: boolean; pending?: Promise<void> };
 };
+function radarActive(game: Game, now: number) {
+  return game.players.some(
+    (p) =>
+      p.status === "active" && p.radarAt !== null && now < p.radarAt + 5000,
+  );
+}
+function gameFingerprint(game: Game) {
+  return JSON.stringify({
+    result: game.result?.at ?? null,
+    meeting: game.meeting
+      ? { v: game.meeting.victimId, n: game.meeting.votes.length }
+      : null,
+    swapped: game.swapped,
+    players: game.players.map((p) => [
+      p.id,
+      p.role,
+      p.status,
+      p.tags,
+      p.done,
+      p.outsideSince !== null,
+      p.contact?.targetId ?? null,
+      p.witnesses.length,
+    ]),
+  });
+}
 function seat({ id, name }: Actor, members: Seat[] = []): Seat {
   const free = [0, 1, 2, 3, 4, 5].filter(
     (n) => !members.some((m) => m.avatar === n),
@@ -74,6 +116,29 @@ async function flush(room: Room) {
 export class Rooms {
   private rooms = new Map<string, Room>();
   private active = new Map<string, string>();
+  private listeners = new Set<(event: RoomEvent) => void>();
+  onEvent(listener: (event: RoomEvent) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private emit(event: RoomEvent) {
+    for (const listener of this.listeners) listener(event);
+  }
+  memberIds(code: string) {
+    const room = this.rooms.get(code.toUpperCase());
+    return room ? room.members.map((m) => m.id) : [];
+  }
+  hasMember(code: string, id: string) {
+    const room = this.rooms.get(code.toUpperCase());
+    return Boolean(room?.members.some((m) => m.id === id));
+  }
+  async snapshotFor(code: string, id: string, now = Date.now()) {
+    const room = this.rooms.get(code.toUpperCase());
+    if (!room || !room.members.some((m) => m.id === id)) return null;
+    return this.snapshot(room, id, now);
+  }
   private release(room: Room, id: string) {
     if (this.active.get(id) === room.code) this.active.delete(id);
   }
@@ -86,15 +151,28 @@ export class Rooms {
     }
   }
   async sweep(now = Date.now()) {
-    for (const room of this.rooms.values()) {
+    for (const room of [...this.rooms.values()]) {
       this.update(room, now);
       if (!room.round && now - room.updated > 30 * 60000) {
+        const memberIds = room.members.map((m) => m.id);
         for (const member of room.members) this.release(room, member.id);
         this.rooms.delete(room.code);
+        this.emit({
+          type: "closed",
+          code: room.code,
+          reason: "expired",
+          memberIds,
+        });
       } else if (room.round?.game.result) {
         await flush(room);
+        if (!room.finalNotified) {
+          room.finalNotified = true;
+          this.emit({ type: "updated", code: room.code, now });
+        }
         if (now - room.round.game.result.at > 5 * 60000)
           this.rooms.delete(room.code);
+      } else if (room.round) {
+        this.emit({ type: "tick", code: room.code, now });
       }
     }
   }
@@ -153,12 +231,14 @@ export class Rooms {
     op: string,
     body: unknown,
     now = Date.now(),
+    origin?: string,
   ) {
     const room = this.rooms.get(code.toUpperCase());
     if (!room) throw new AppError("Room tidak ditemukan.", 404);
     this.update(room, now);
     const id = actor.id;
     let member = room.members.find((m) => m.id === id);
+    let joinedNow = false;
     if (op === "join" && !member) {
       this.free(id);
       if (room.round || room.members.length >= 6)
@@ -166,6 +246,7 @@ export class Rooms {
       member = seat(actor, room.members);
       room.members.push(member);
       this.active.set(id, room.code);
+      joinedNow = true;
     }
     if (!member) throw new AppError("Kamu bukan anggota room.", 403);
     member.name = actor.name;
@@ -180,6 +261,7 @@ export class Rooms {
       const next = room.next;
       if (this.rooms.get(next.code) !== next || next.round)
         throw new AppError("Lobi berikutnya sudah ditutup.", 409);
+      let joinedNext = false;
       if (!next.members.some((m) => m.id === id)) {
         this.free(id);
         if (next.members.length >= 6) throw new AppError("Room penuh.", 409);
@@ -188,12 +270,18 @@ export class Rooms {
           joining.avatar = member.avatar;
         next.members.push(joining);
         this.active.set(id, next.code);
+        joinedNext = true;
       }
-      return this.snapshot(next, id, now);
+      const snap = await this.snapshot(next, id, now);
+      if (joinedNext)
+        this.emit({ type: "updated", code: next.code, now, origin });
+      return snap;
     }
     const host = room.hostId === id;
     if (["start", "settings", "kick"].includes(op) && !host)
       throw new AppError("Hanya host yang bisa melakukan ini.", 403);
+    let notifyUpdate = joinedNow;
+    let kickedTarget: string | null = null;
     if (room.round) {
       const game = room.round.game;
       if (op === "action" || op === "leave") {
@@ -201,6 +289,12 @@ export class Rooms {
           await flush(room);
           throw new AppError("Ronde sudah selesai.", 409);
         }
+        const isLocation =
+          op === "action" &&
+          typeof body === "object" &&
+          body !== null &&
+          (body as { type?: unknown }).type === "location";
+        const before = isLocation ? gameFingerprint(game) : "";
         rule(() =>
           act(
             game,
@@ -209,6 +303,13 @@ export class Rooms {
             now,
           ),
         );
+        if (
+          !isLocation ||
+          gameFingerprint(game) !== before ||
+          radarActive(game, now)
+        ) {
+          notifyUpdate = true;
+        }
       } else if (op !== "get") throw new AppError("Ronde sudah dimulai.", 409);
     } else {
       switch (op) {
@@ -218,11 +319,13 @@ export class Rooms {
           const parsed = z.strictObject({ ready: z.boolean() }).safeParse(body);
           if (!parsed.success) throw new AppError("Status siap tidak valid.");
           member.ready = parsed.data.ready;
+          notifyUpdate = true;
           break;
         }
         case "settings":
           room.settings = parseSettings(body);
           for (const m of room.members) m.ready = m.id === id;
+          notifyUpdate = true;
           break;
         case "kick":
         case "leave": {
@@ -244,7 +347,14 @@ export class Rooms {
             room.hostId = room.members[0].id;
             room.members[0].ready = true;
           }
-          if (op === "leave") return { left: true };
+          if (op === "kick") {
+            kickedTarget = target;
+            notifyUpdate = true;
+          } else {
+            if (room.members.length)
+              this.emit({ type: "updated", code: room.code, now, origin });
+            return { left: true };
+          }
           break;
         }
         case "start":
@@ -261,10 +371,26 @@ export class Rooms {
             ),
             saved: false,
           };
+          room.finalNotified = false;
+          notifyUpdate = true;
           break;
       }
     }
     room.updated = now;
-    return this.snapshot(room, id, now);
+    const snap = await this.snapshot(room, id, now);
+    if (kickedTarget) {
+      this.emit({
+        type: "kicked",
+        code: room.code,
+        targetId: kickedTarget,
+        now,
+        origin,
+      });
+    }
+    if (notifyUpdate) {
+      if (room.round?.game.result) room.finalNotified = true;
+      this.emit({ type: "updated", code: room.code, now, origin });
+    }
+    return snap;
   }
 }

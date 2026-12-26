@@ -31,6 +31,7 @@ export function createApp(rooms = new Rooms(), verifier: Verifier = verify) {
         data: {
           status: "ok",
           authConfigured,
+          realtime: "websocket",
           revision: process.env.SOURCE_COMMIT?.slice(0, 12),
         },
       });
