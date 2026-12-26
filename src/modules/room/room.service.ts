@@ -1,0 +1,234 @@
+import { randomInt, randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  act,
+  start,
+  tick,
+  view,
+  type Game,
+  type Settings,
+} from "../../game/index.js";
+import { AppError } from "../../utils/index.js";
+import type { Actor } from "../account/index.js";
+import { recordRound } from "./room.repository.js";
+
+const settingsSchema = z.strictObject({
+  mode: z.enum([
+    "classic",
+    "infection",
+    "freeze",
+    "closing",
+    "battle",
+    "vip",
+    "blackout",
+    "impostor",
+  ]),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  radius: z.literal([50, 75, 100]),
+  tagDistance: z.literal([0.3, 1, 2]),
+  swap: z.boolean(),
+});
+type Seat = { id: string; name: string; ready: boolean };
+type Room = {
+  code: string;
+  hostId: string;
+  settings: Settings;
+  members: Seat[];
+  updated: number;
+  round?: { id: string; game: Game; saved: boolean; pending?: Promise<void> };
+};
+function seat({ id, name }: Actor): Seat {
+  return { id, name, ready: false };
+}
+function rule<T>(fn: () => T) {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof Error && err.constructor === Error)
+      throw new AppError(err.message, 409);
+    throw err;
+  }
+}
+function parseSettings(input: unknown) {
+  const parsed = settingsSchema.safeParse(input);
+  if (!parsed.success) throw new AppError("Pengaturan room tidak valid.");
+  return parsed.data;
+}
+async function flush(room: Room) {
+  const round = room.round;
+  if (!round?.game.result || round.saved) return;
+  round.pending ??= recordRound(round.id, round.game)
+    .then(() => {
+      round.saved = true;
+    })
+    .finally(() => {
+      round.pending = undefined;
+    });
+  await round.pending;
+}
+export class Rooms {
+  private rooms = new Map<string, Room>();
+  private active = new Map<string, string>();
+  private release(room: Room, id: string) {
+    if (this.active.get(id) === room.code) this.active.delete(id);
+  }
+  private update(room: Room, now: number) {
+    if (!room.round) return;
+    tick(room.round.game, now);
+    for (const player of room.round.game.players) {
+      if (room.round.game.result || player.status === "left")
+        this.release(room, player.id);
+    }
+  }
+  async sweep(now = Date.now()) {
+    for (const room of this.rooms.values()) {
+      this.update(room, now);
+      if (!room.round && now - room.updated > 30 * 60000) {
+        for (const member of room.members) this.release(room, member.id);
+        this.rooms.delete(room.code);
+      } else if (room.round?.game.result) {
+        await flush(room);
+        if (now - room.round.game.result.at > 5 * 60000)
+          this.rooms.delete(room.code);
+      }
+    }
+  }
+  private async snapshot(room: Room, id: string, now: number) {
+    this.update(room, now);
+    const game = room.round ? view(room.round.game, id, now) : null;
+    await flush(room);
+    return {
+      code: room.code,
+      hostId: room.hostId,
+      settings: room.settings,
+      members: room.members,
+      roundId: room.round?.id ?? null,
+      game,
+    };
+  }
+  private free(id: string) {
+    if (this.active.has(id))
+      throw new AppError("Keluar dari room sebelumnya dahulu.", 409);
+  }
+  create(actor: Actor, input: unknown, now = Date.now()) {
+    this.free(actor.id);
+    if (this.rooms.size >= 500) throw new AppError("Server penuh.", 503);
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    let code: string;
+    do {
+      code = Array.from(
+        { length: 4 },
+        () => alphabet[randomInt(alphabet.length)],
+      ).join("");
+    } while (this.rooms.has(code));
+    const room: Room = {
+      code,
+      hostId: actor.id,
+      members: [{ ...seat(actor), ready: true }],
+      settings: parseSettings(input),
+      updated: now,
+    };
+    this.rooms.set(code, room);
+    this.active.set(actor.id, code);
+    return this.snapshot(room, actor.id, now);
+  }
+  async handle(
+    actor: Actor,
+    code: string,
+    op: string,
+    body: unknown,
+    now = Date.now(),
+  ) {
+    const room = this.rooms.get(code.toUpperCase());
+    if (!room) throw new AppError("Room tidak ditemukan.", 404);
+    this.update(room, now);
+    const id = actor.id;
+    let member = room.members.find((m) => m.id === id);
+    if (op === "join" && !member) {
+      this.free(id);
+      if (room.round || room.members.length >= 6)
+        throw new AppError("Room sudah mulai atau penuh.", 409);
+      member = seat(actor);
+      room.members.push(member);
+      this.active.set(id, room.code);
+    }
+    if (!member) throw new AppError("Kamu bukan anggota room.", 403);
+    member.name = actor.name;
+    const host = room.hostId === id;
+    if (["start", "settings", "kick"].includes(op) && !host)
+      throw new AppError("Hanya host yang bisa melakukan ini.", 403);
+    if (room.round) {
+      const game = room.round.game;
+      if (op === "action" || op === "leave") {
+        if (game.result) {
+          await flush(room);
+          throw new AppError("Ronde sudah selesai.", 409);
+        }
+        rule(() =>
+          act(
+            game,
+            id,
+            op === "leave" ? { type: "leave" } : (body ?? null),
+            now,
+          ),
+        );
+      } else if (op !== "get") throw new AppError("Ronde sudah dimulai.", 409);
+    } else {
+      switch (op) {
+        case "action":
+          throw new AppError("Ronde belum dimulai.", 409);
+        case "ready": {
+          const parsed = z.strictObject({ ready: z.boolean() }).safeParse(body);
+          if (!parsed.success) throw new AppError("Status siap tidak valid.");
+          member.ready = parsed.data.ready;
+          break;
+        }
+        case "settings":
+          room.settings = parseSettings(body);
+          for (const m of room.members) m.ready = m.id === id;
+          break;
+        case "kick":
+        case "leave": {
+          const target =
+            op === "leave"
+              ? id
+              : z.strictObject({ targetId: z.string() }).safeParse(body).data
+                  ?.targetId;
+          if (
+            !target ||
+            !room.members.some((m) => m.id === target) ||
+            (op === "kick" && target === id)
+          )
+            throw new AppError("Pemain tidak valid.");
+          this.release(room, target);
+          room.members = room.members.filter((m) => m.id !== target);
+          if (!room.members.length) this.rooms.delete(room.code);
+          else if (target === room.hostId) {
+            room.hostId = room.members[0].id;
+            room.members[0].ready = true;
+          }
+          if (op === "leave") return { left: true };
+          break;
+        }
+        case "start":
+          if (room.members.some((m) => !m.ready))
+            throw new AppError("Tunggu seluruh pemain siap.", 409);
+          room.round = {
+            id: randomUUID(),
+            game: rule(() =>
+              start(
+                room.members.map((m) => m.id),
+                room.settings,
+                now,
+              ),
+            ),
+            saved: false,
+          };
+          break;
+      }
+    }
+    room.updated = now;
+    return this.snapshot(room, id, now);
+  }
+}

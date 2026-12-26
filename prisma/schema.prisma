@@ -1,0 +1,38 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model MsUser {
+  id        String     @id @default(uuid()) @db.Uuid
+  uid       String     @unique @db.VarChar(128)
+  name      String     @default("Ikan 07") @db.VarChar(10)
+  createdAt DateTime   @default(now())
+  results   TrResult[]
+}
+
+model TrRound {
+  id        String     @id @db.Uuid
+  mode      String     @db.VarChar(12)
+  startedAt DateTime
+  endedAt   DateTime
+  results   TrResult[]
+}
+
+model TrResult {
+  roundId String  @db.Uuid
+  userId  String  @db.Uuid
+  won     Boolean
+  tags    Int
+  round   TrRound @relation(fields: [roundId], references: [id])
+  user    MsUser  @relation(fields: [userId], references: [id])
+
+  @@id([roundId, userId])
+  @@index([userId, won])
+}
