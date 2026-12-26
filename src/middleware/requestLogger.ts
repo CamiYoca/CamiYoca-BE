@@ -1,4 +1,4 @@
-﻿import type { NextFunction, Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 
 const COLORS = {
   reset: "\x1b[0m",
@@ -78,6 +78,7 @@ function formatBody(body: unknown): string {
 
 export function requestLogger(req: Request, res: Response, next: NextFunction) {
   const start = Date.now();
+  const path = req.path.replace(/(rooms\/)[^/]+/gi, "$1****");
   const originalJson = res.json.bind(res);
   let responseBody: unknown;
 
@@ -103,7 +104,7 @@ export function requestLogger(req: Request, res: Response, next: NextFunction) {
     let line =
       `${separator}\n` +
       `${COLORS.dim}${new Date().toISOString()}${COLORS.reset} ` +
-      `${COLORS.cyan}${method}${COLORS.reset} ${req.path.replace(/(rooms\/)[A-Z0-9]{4}/gi, "$1****")} ` +
+      `${COLORS.cyan}${method}${COLORS.reset} ${path} ` +
       `${color}${status}${COLORS.reset} ` +
       `${COLORS.magenta}${duration}ms${COLORS.reset}`;
 

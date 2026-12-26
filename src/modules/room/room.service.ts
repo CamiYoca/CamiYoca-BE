@@ -29,17 +29,21 @@ const settingsSchema = z.strictObject({
   tagDistance: z.literal([0.3, 1, 2]),
   swap: z.boolean(),
 });
-type Seat = { id: string; name: string; ready: boolean };
+type Seat = { id: string; name: string; ready: boolean; avatar: number };
 type Room = {
   code: string;
   hostId: string;
   settings: Settings;
   members: Seat[];
   updated: number;
+  next?: Room;
   round?: { id: string; game: Game; saved: boolean; pending?: Promise<void> };
 };
-function seat({ id, name }: Actor): Seat {
-  return { id, name, ready: false };
+function seat({ id, name }: Actor, members: Seat[] = []): Seat {
+  const free = [0, 1, 2, 3, 4, 5].filter(
+    (n) => !members.some((m) => m.avatar === n),
+  );
+  return { id, name, ready: false, avatar: free[randomInt(free.length)] };
 }
 function rule<T>(fn: () => T) {
   try {
@@ -112,6 +116,9 @@ export class Rooms {
       throw new AppError("Keluar dari room sebelumnya dahulu.", 409);
   }
   create(actor: Actor, input: unknown, now = Date.now()) {
+    return this.snapshot(this.open(actor, input, now), actor.id, now);
+  }
+  private open(actor: Actor, input: unknown, now: number) {
     this.free(actor.id);
     if (this.rooms.size >= 500) throw new AppError("Server penuh.", 503);
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -131,7 +138,7 @@ export class Rooms {
     };
     this.rooms.set(code, room);
     this.active.set(actor.id, code);
-    return this.snapshot(room, actor.id, now);
+    return room;
   }
   async handle(
     actor: Actor,
@@ -149,12 +156,34 @@ export class Rooms {
       this.free(id);
       if (room.round || room.members.length >= 6)
         throw new AppError("Room sudah mulai atau penuh.", 409);
-      member = seat(actor);
+      member = seat(actor, room.members);
       room.members.push(member);
       this.active.set(id, room.code);
     }
     if (!member) throw new AppError("Kamu bukan anggota room.", 403);
     member.name = actor.name;
+    if (op === "rematch") {
+      if (!room.round?.game.result)
+        throw new AppError("Ronde belum selesai.", 409);
+      await flush(room);
+      if (!room.next) {
+        room.next = this.open(actor, room.settings, now);
+        room.next.members[0].avatar = member.avatar;
+      }
+      const next = room.next;
+      if (this.rooms.get(next.code) !== next || next.round)
+        throw new AppError("Lobi berikutnya sudah ditutup.", 409);
+      if (!next.members.some((m) => m.id === id)) {
+        this.free(id);
+        if (next.members.length >= 6) throw new AppError("Room penuh.", 409);
+        const joining = seat(actor, next.members);
+        if (!next.members.some((m) => m.avatar === member.avatar))
+          joining.avatar = member.avatar;
+        next.members.push(joining);
+        this.active.set(id, next.code);
+      }
+      return this.snapshot(next, id, now);
+    }
     const host = room.hostId === id;
     if (["start", "settings", "kick"].includes(op) && !host)
       throw new AppError("Hanya host yang bisa melakukan ini.", 403);

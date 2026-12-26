@@ -82,6 +82,8 @@ test(
       .expect(403);
     const joined = (await post(route + "/join", "guest").expect(200)).body.data;
     assert.equal(joined.members.length, 2);
+    assert.equal(joined.members[0].avatar, room.members[0].avatar);
+    assert.notEqual(joined.members[0].avatar, joined.members[1].avatar);
     assert.equal(JSON.stringify(joined).includes("example.test"), false);
     await post(route + "/start", "guest").expect(403);
     await post(route + "/start").expect(409);
@@ -117,5 +119,19 @@ test(
     ).body.data;
     assert.equal(profile.played, 1);
     assert.equal(profile.wins, 1);
+    const next = (await post(route + "/rematch").expect(200)).body.data;
+    const again = (await post(route + "/rematch", "guest").expect(200)).body
+      .data;
+    assert.equal(again.code, next.code);
+    assert.notEqual(next.code, room.code);
+    assert.equal(again.members[1].avatar, joined.members[1].avatar);
+    assert.equal(again.members[1].ready, false);
+    assert.equal(again.game, null);
+    await post("rooms/" + next.code + "/leave").expect(200);
+    const remaining = await http
+      .get("/api/v1/rooms/" + next.code)
+      .set(headers("guest"))
+      .expect(200);
+    assert.equal(remaining.body.data.hostId, joined.members[1].id);
   },
 );

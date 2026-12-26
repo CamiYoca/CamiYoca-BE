@@ -13,6 +13,7 @@ export function roomRouter(rooms: Rooms) {
   router.post("/", limit, roomController(rooms, "create"));
   router.get("/:code", roomController(rooms, "get"));
   router.post("/:code/join", limit, roomController(rooms, "join"));
+  router.post("/:code/rematch", limit, roomController(rooms, "rematch"));
   for (const op of ["ready", "settings", "kick", "start", "action", "leave"])
     router.post("/:code/" + op, roomController(rooms, op));
   return router;
