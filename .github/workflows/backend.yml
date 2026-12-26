@@ -48,14 +48,16 @@ jobs:
       - name: Push tested commit to private mirror
         env:
           MIRROR_KEY: ${{ secrets.MIRROR_KEY }}
+          MIRROR_KNOWN_HOST: ${{ secrets.MIRROR_KNOWN_HOST }}
+          MIRROR_REMOTE: ${{ secrets.MIRROR_REMOTE }}
         run: |
           set -euo pipefail
           umask 077
-          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/key" "$RUNNER_TEMP/known"' EXIT
           printf '%s\n' "$MIRROR_KEY" | tr -d '\r' > "$RUNNER_TEMP/key"
-          echo '198.185.150.122 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDx13QOr2aMj/zK20Vc6NAzZWwHKGvzmK/7EYFlHXn/l' > "$RUNNER_TEMP/known"
+          printf '%s\n' "$MIRROR_KNOWN_HOST" | tr -d '\r' > "$RUNNER_TEMP/known"
           export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known"
-          git push camiyoca-git@198.185.150.122:/opt/camiyoca-git/backend.git HEAD:refs/heads/main
+          git push "$MIRROR_REMOTE" HEAD:refs/heads/main
       - name: Trigger Coolify
         env:
           WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
