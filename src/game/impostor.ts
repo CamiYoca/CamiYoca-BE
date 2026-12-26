@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { distance, missionPin } from './arena.js';
+import { distance, gpsTolerance, missionPin } from './arena.js';
 import type { Game, Player } from './types.js';
 
 export function deal(used: Set<string>): number[] {
@@ -29,7 +29,8 @@ export function currentPin(g: Game, p: Player) {
 
 export function completeMission(g: Game, p: Player, missionId: number) {
   const pin = currentPin(g, p);
-  if (!pin || pin.missionId !== missionId || !p.position || distance(pin, p.position) > 5) {
+  const reach = p.position ? 5 + gpsTolerance(p.position) : 5;
+  if (!pin || pin.missionId !== missionId || !p.position || distance(pin, p.position) > reach) {
     throw new Error('Datangi titik misi yang sedang aktif.');
   }
   // The impostor can play decoy missions, excluded from the team score.
@@ -71,9 +72,16 @@ export function tally(g: Game, now: number) {
   const leaders = [...counts.keys()].filter(id => counts.get(id) === top);
   const ejected = leaders.length === 1 ? active.find(p => p.id === leaders[0]) : undefined;
   if (ejected) ejected.status = 'ghost';
+  const tiedIds = !ejected && leaders.length > 1
+    ? leaders.filter((id): id is string => id !== null)
+    : undefined;
   g.lastVote = {
-    at: now, outcome: ejected ? 'ejected' : leaders.length > 1 ? 'tie' : 'skip',
+    at: now,
+    outcome: ejected ? 'ejected' : leaders.length > 1 ? 'tie' : 'skip',
     targetId: ejected?.id ?? null,
+    ...(tiedIds && tiedIds.length ? { tiedIds } : {}),
+    skipCount: counts.get(null) ?? 0,
+    voterCount: active.length,
   };
   g.meeting = null;
 }

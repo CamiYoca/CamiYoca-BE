@@ -281,3 +281,64 @@ test('timeout and explicit leave each finish once and clean up locations', () =>
   tick(game, game.endsAt);
   assert.deepEqual(game.result, { team: 'crew', reason: 'timeout', at: game.endsAt });
 });
+
+test('GPS accuracy tolerance makes outdoor 0.3 m tags playable while capping spoofed accuracy', () => {
+  const g = start(['a', 'b'], { ...settings, tagDistance: 0.3 }, 0);
+  for (let t = g.startsAt; t <= g.huntAt; t += 20_000) updateAll(g, t);
+  const hunter = g.players.find(p => p.role === 'hunter')!;
+  const runnerPlayer = g.players.find(p => p.role === 'runner')!;
+  const now = g.huntAt;
+
+  // ~3.5 m apart with realistic outdoor phone GPS accuracy (5 m each) -> allowed.
+  const near35 = { type: 'location', lat: origin.lat + 0.0000315, lng: origin.lng, accuracy: 5 };
+  act(g, hunter.id, { ...fix, accuracy: 5 }, now);
+  act(g, runnerPlayer.id, near35, now);
+  act(g, hunter.id, { type: 'tag', targetId: runnerPlayer.id }, now);
+  assert.equal(hunter.contact?.targetId, runnerPlayer.id);
+
+  // ~11 m apart even with spoofed accuracy=500 -> rejected with clear distance reason.
+  const far11 = { type: 'location', lat: origin.lat + 0.0001, lng: origin.lng, accuracy: 500 };
+  act(g, hunter.id, { ...fix, accuracy: 500 }, now + 1_000);
+  act(g, runnerPlayer.id, far11, now + 1_000);
+  assert.equal(hunter.contact, null);
+  assert.throws(
+    () => act(g, hunter.id, { type: 'tag', targetId: runnerPlayer.id }, now + 1_000),
+    /Terlalu jauh \(\d+ m\)/,
+  );
+});
+
+test('Infection exposes accurate counts and hunter allies without leaking roles in players[]', () => {
+  const { g, hunter, target, others, now } = setup('infection', 4);
+  const before = view(g, hunter.id, now);
+  assert.deepEqual(before.counts, { hunters: 1, runners: 3, totalRunners: 3 });
+  assert.deepEqual(before.self.allies, []);
+  hold(g, hunter, target, now);
+  const after = view(g, hunter.id, now + 2_000);
+  assert.deepEqual(after.counts, { hunters: 2, runners: 2, totalRunners: 3 });
+  assert.deepEqual(after.self.allies, [target.id]);
+  assert.equal(after.players.some(p => 'role' in p), false);
+  // Runner does not see allies
+  const runnerView = view(g, others[1]!.id, now + 2_000);
+  assert.equal('allies' in runnerView.self, false);
+});
+
+test('Impostor meeting exposes votedIds and tie metadata without leaking ballot targets', () => {
+  const { g, hunter, target, others, now } = setup('impostor');
+  hold(g, hunter, target, now);
+  const at = now + 2_000;
+  act(g, others[1]!.id, { type: 'report', targetId: target.id }, at);
+  act(g, others[1]!.id, { type: 'vote', targetId: hunter.id }, at);
+  const mid = view(g, hunter.id, at);
+  assert.deepEqual(mid.meeting?.votedIds, [others[1]!.id]);
+  assert.equal(mid.meeting?.votedIds.includes(hunter.id), false);
+  assert.equal('votes' in (mid.meeting ?? {}), false);
+  assert.equal('targetId' in (mid.meeting ?? {}), false);
+  act(g, hunter.id, { type: 'vote', targetId: others[1]!.id }, at);
+  act(g, others[2]!.id, { type: 'vote', targetId: hunter.id }, at);
+  act(g, others[3]!.id, { type: 'vote', targetId: others[1]!.id }, at);
+  act(g, others[4]!.id, { type: 'vote', targetId: null }, at);
+  assert.equal(g.lastVote?.outcome, 'tie');
+  assert.equal(g.lastVote?.tiedIds?.length, 2);
+  assert.equal(g.lastVote?.voterCount, 5);
+  assert.equal(g.lastVote?.skipCount, 1);
+});

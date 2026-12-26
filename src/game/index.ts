@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { distance, zoneAt } from './arena.js';
+import { distance, gpsTolerance, zoneAt, zoneGrace } from './arena.js';
 import { completeMission, currentPin, deal, report, tally, taskScore, vote } from './impostor.js';
 import type { Game, Player, Settings, Team } from './types.js';
 
@@ -9,7 +9,12 @@ export type { Game, Mode, Settings } from './types.js';
 const targetId = z.string().min(1).max(128);
 const actionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('leave') }),
-  z.strictObject({ type: z.literal('location'), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }),
+  z.strictObject({
+    type: z.literal('location'),
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+    accuracy: z.number().min(0).max(500).optional(),
+  }),
   z.strictObject({ type: z.literal('radar') }),
   z.strictObject({ type: z.literal('tag'), targetId }),
   z.strictObject({ type: z.literal('thaw'), targetId }),
@@ -58,7 +63,7 @@ function runner(p: Player) {
 }
 
 function fresh(p: Player, now: number) {
-  return p.position !== null && now - p.position.at <= 3_000;
+  return p.position !== null && now - p.position.at <= 6_000;
 }
 
 function radarOn(p: Player, now: number) {
@@ -90,12 +95,33 @@ function checkResult(g: Game, now: number) {
   if (!active.some(runner)) finish(g, 'hunter', 'runners_out', now);
 }
 
+function contactError(g: Game, p: Player, q: Player, type: 'tag' | 'thaw', now: number): string | null {
+  if (g.meeting || now < g.huntAt || p.status !== 'active' || p.id === q.id) {
+    return 'Aksi belum tersedia.';
+  }
+  if (type === 'thaw') {
+    if (g.settings.mode !== 'freeze' || !runner(p) || q.status !== 'frozen') {
+      return 'Pemain ini tidak perlu dicairkan.';
+    }
+  } else {
+    if (now < p.tagReadyAt) return 'Tag masih jeda. Tunggu sebentar.';
+    if (q.status !== 'active') return 'Pemain ini sudah tidak aktif.';
+    const validTarget = p.role === 'hunter' ? runner(q) : p.role === 'impostor' && q.role === 'crew';
+    if (!validTarget) return 'Pemain ini bukan targetmu.';
+  }
+  if (!fresh(p, now)) return 'Sinyal GPS kamu belum terbaru. Tunggu sebentar.';
+  if (!fresh(q, now)) return 'Sinyal GPS target belum masuk. Coba lagi sebentar.';
+  const dist = distance(p.position!, q.position!);
+  const limit = g.settings.tagDistance + gpsTolerance(p.position!, q.position!);
+  if (dist > limit) {
+    const verb = type === 'tag' ? 'tag' : 'mencairkan';
+    return `Terlalu jauh (${Math.max(1, Math.round(dist))} m). Dekati target untuk ${verb}.`;
+  }
+  return null;
+}
+
 function inReach(g: Game, p: Player, q: Player, type: 'tag' | 'thaw', now: number) {
-  if (g.meeting || now < g.huntAt || p.status !== 'active' || p.id === q.id) return false;
-  if (!fresh(p, now) || !fresh(q, now) || distance(p.position!, q.position!) > g.settings.tagDistance) return false;
-  if (type === 'thaw') return g.settings.mode === 'freeze' && runner(p) && q.status === 'frozen';
-  if (now < p.tagReadyAt || q.status !== 'active') return false;
-  return p.role === 'hunter' ? runner(q) : p.role === 'impostor' && q.role === 'crew';
+  return contactError(g, p, q, type, now) === null;
 }
 
 function updateContact(g: Game, p: Player, now: number) {
@@ -125,7 +151,7 @@ function updateContact(g: Game, p: Player, now: number) {
       q.status = 'ghost';
       // Remember who saw the tag, without retaining a second copy of the victim's location.
       q.witnesses = g.players.filter(w => w.role === 'crew' && w.status === 'active'
-        && fresh(w, now) && distance(w.position!, q.position!) <= 5).map(w => w.id);
+        && fresh(w, now) && distance(w.position!, q.position!) <= 5 + gpsTolerance(w.position!, q.position!)).map(w => w.id);
       p.tagReadyAt = now + 45_000;
       break;
     default:
@@ -168,7 +194,7 @@ function advance(g: Game, now: number) {
       continue;
     }
     if (!p.position) continue;
-    if (distance(p.position, zone) > zone.radius) p.outsideSince ??= now;
+    if (distance(p.position, zone) > zone.radius + zoneGrace(p.position)) p.outsideSince ??= now;
     else p.outsideSince = null;
     if (p.outsideSince !== null && now - p.outsideSince >= 10_000) {
       p.status = 'out';
@@ -205,7 +231,12 @@ export function act(g: Game, id: string, action: unknown, now: number): void {
   } else if (p.status === 'out') {
     throw new Error('Kamu sudah tereliminasi.');
   } else if (a.type === 'location') {
-    p.position = { lat: a.lat, lng: a.lng, at: now };
+    p.position = {
+      lat: a.lat,
+      lng: a.lng,
+      at: now,
+      ...(a.accuracy !== undefined ? { accuracy: a.accuracy } : {}),
+    };
   } else if (a.type === 'vote') {
     vote(g, p, a.targetId);
   } else if (g.meeting || now < g.startsAt || p.status === 'frozen') {
@@ -216,7 +247,8 @@ export function act(g: Game, id: string, action: unknown, now: number): void {
     p.radarAt = now;
   } else if (a.type === 'tag' || a.type === 'thaw') {
     const q = member(g, a.targetId);
-    if (!inReach(g, p, q, a.type, now)) throw new Error('Kontak tidak tersedia.');
+    const reason = contactError(g, p, q, a.type, now);
+    if (reason) throw new Error(reason);
     if (p.contact?.targetId !== q.id || p.contact.type !== a.type) {
       p.contact = { type: a.type, targetId: q.id, since: now };
     }
@@ -257,12 +289,22 @@ export function view(g: Game, id: string, now: number) {
       role: me.role, tags: me.tags, outsideSince: me.outsideSince, tagReadyAt: me.tagReadyAt,
       gpsDeadline: playing ? gpsDeadline(g, me) : null,
       contact: me.contact && { ...me.contact },
+      ...(playing && !impostor && me.role === 'hunter' ? {
+        allies: g.players.filter(p => p.id !== me.id && p.role === 'hunter' && p.status === 'active').map(p => p.id),
+      } : {}),
       ...(playing && me.role === 'hunter' && g.settings.mode !== 'blackout' ? {
         radarReadyAt: me.radarAt === null ? g.huntAt : me.radarAt + 30_000,
         radarUntil: scan ? me.radarAt! + 5_000 : null,
       } : {}),
       visible: playing && runner(me) && me.status === 'active' && g.players.some(p => radarOn(p, now)),
     },
+    ...(!impostor ? {
+      counts: {
+        hunters: g.players.filter(p => p.status === 'active' && p.role === 'hunter').length,
+        runners: g.players.filter(p => p.status === 'active' && runner(p)).length,
+        totalRunners: Math.max(1, g.players.length - 1),
+      },
+    } : {}),
     radar: scan ? g.players.filter(p => runner(p) && p.status === 'active' && fresh(p, now))
       .map(p => ({ id: p.id, lat: p.position!.lat, lng: p.position!.lng })) : [],
     ...(impostor ? {
@@ -272,6 +314,7 @@ export function view(g: Game, id: string, now: number) {
       meeting: g.meeting && {
         victimId: g.meeting.victimId, until: g.meeting.until,
         voted: g.meeting.votes.some(v => v.id === id),
+        votedIds: g.meeting.votes.map(v => v.id),
       },
       lastVote: g.lastVote && { ...g.lastVote },
     } : {}),

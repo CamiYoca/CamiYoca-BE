@@ -11,6 +11,23 @@ export function distance(a: Point, b: Point): number {
   return 2 * earth * Math.asin(Math.min(1, Math.sqrt(halfChord)));
 }
 
+/**
+ * Bounded GPS error tolerance derived from reported device accuracy (meters).
+ * Omitted/zero accuracy yields 0 m (exact check); reported accuracy is clamped
+ * per device so spoofing huge values cannot bypass proximity checks.
+ */
+export function gpsTolerance(a: { accuracy?: number }, b?: { accuracy?: number }): number {
+  const accA = Math.min(Math.max(a.accuracy ?? 0, 0), 10);
+  if (!b) return Math.min(4, accA * 0.65);
+  const accB = Math.min(Math.max(b.accuracy ?? 0, 0), 10);
+  return Math.min(6, Math.hypot(accA, accB) * 0.65);
+}
+
+export function zoneGrace(pos: { accuracy?: number }): number {
+  const acc = Math.min(Math.max(pos.accuracy ?? 0, 0), 10);
+  return Math.min(4, acc * 0.5);
+}
+
 // Map artwork offsets in pixels (148 px = selected radius) onto the earth.
 function offset(origin: Arena, x: number, y: number): Point {
   const angle = Math.atan2(x, -y);

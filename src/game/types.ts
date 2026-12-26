@@ -11,13 +11,18 @@ export interface Settings extends Point {
 
 export type Team = 'hunter' | 'runner' | 'impostor' | 'crew';
 
+export interface Position extends Point {
+  at: number;
+  accuracy?: number;
+}
+
 export interface Player {
   id: string;
   role: Team | 'vip';
   status: 'active' | 'frozen' | 'out' | 'left' | 'ghost';
   exitReason: 'gps' | 'zone' | 'tag' | 'leave' | null;
   tags: number;
-  position: (Point & { at: number }) | null;
+  position: Position | null;
   outsideSince: number | null;
   radarAt: number | null;
   tagReadyAt: number;
@@ -39,6 +44,13 @@ export interface Game {
     until: number;
     votes: { id: string; targetId: string | null }[];
   } | null;
-  lastVote: { at: number; outcome: 'tie' | 'skip' | 'ejected'; targetId: string | null } | null;
+  lastVote: {
+    at: number;
+    outcome: 'tie' | 'skip' | 'ejected';
+    targetId: string | null;
+    tiedIds?: string[];
+    skipCount?: number;
+    voterCount?: number;
+  } | null;
   result: { team: Team; reason: string; at: number } | null;
 }
