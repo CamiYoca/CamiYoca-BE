@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
+import express from "express";
 import request from "supertest";
 import { createApp } from "../src/app.js";
 import { db } from "../src/config/index.js";
-import { Rooms } from "../src/modules/index.js";
+import { roomRouter, Rooms } from "../src/modules/index.js";
 import { AppError } from "../src/utils/index.js";
 const settings = {
   mode: "classic",
@@ -17,6 +18,7 @@ const settings = {
 test("protected API never accepts missing credentials or malformed JSON", async () => {
   const http = request(createApp());
   await http.get("/api/v1/me").expect(401);
+  await http.get("/api/v1/rooms/current").expect(401);
   await http
     .post("/api/v1/rooms")
     .set("Content-Type", "application/json")
@@ -27,6 +29,35 @@ test("protected API never accepts missing credentials or malformed JSON", async 
       .post("/api/v1/auth/firebase")
       .set("Authorization", "Bearer invalid")
       .expect(503);
+});
+test("current restores only the caller's membership without joining or extending the lobby", async () => {
+  const rooms = new Rooms();
+  const host = { id: "host", name: "Biru", email: null };
+  const guest = { id: "guest", name: "Hijau", email: null };
+  const app = express();
+  app.use((_req, res, next) => {
+    res.locals.actor = guest;
+    next();
+  });
+  app.use("/api/v1/rooms", roomRouter(rooms));
+  const current = async () =>
+    (await request(app).get("/api/v1/rooms/current").expect(200)).body.data;
+  const now = Date.now();
+  const { code } = await rooms.create(host, settings, now);
+  assert.deepEqual(await current(), { code: null });
+  await rooms.handle(guest, code, "join", {}, now);
+  const ready = await rooms.handle(guest, code, "ready", { ready: true }, now);
+  assert.deepEqual(await current(), ready);
+  assert.deepEqual(await current(), ready);
+  await rooms.handle(guest, code, "leave", {}, now);
+  assert.deepEqual(await current(), { code: null });
+  await rooms.handle(guest, code, "join", {}, now);
+  await rooms.handle(host, code, "kick", { targetId: guest.id }, now);
+  assert.deepEqual(await current(), { code: null });
+  await rooms.handle(guest, code, "join", {}, now);
+  await current();
+  await rooms.sweep(now + 30 * 60_000 + 1);
+  assert.deepEqual(await current(), { code: null });
 });
 test(
   "room lifecycle, host permissions, private view, atomic result and stats",
@@ -40,6 +71,14 @@ test(
     });
     const http = request(app);
     const headers = (token: string) => ({ Authorization: "Bearer " + token });
+    const current = async (token: string) =>
+      (
+        await http
+          .get("/api/v1/rooms/current")
+          .set(headers(token))
+          .expect("Cache-Control", "no-store")
+          .expect(200)
+      ).body.data;
     const post = (path: string, token = "host", body: object = {}) =>
       http
         .post("/api/v1/" + path)
@@ -91,6 +130,11 @@ test(
     const snapshot = (await post(route + "/start").expect(200)).body.data;
     assert.equal(snapshot.game.phase, "draw");
     assert.ok(!("role" in snapshot.game.players[1]));
+    const restored = await current("host");
+    assert.equal(restored.roundId, snapshot.roundId);
+    assert.equal(restored.game.self.role, snapshot.game.self.role);
+    assert.ok(!("role" in restored.game.players[1]));
+    assert.deepEqual(await current("stranger"), { code: null });
     await post(route + "/action", "guest", {
       type: "location",
       ...{ lat: 999, lng: 0 },
@@ -101,6 +145,8 @@ test(
       lng: 106.8,
     }).expect(200);
     await post(route + "/leave", "guest").expect(200);
+    assert.deepEqual(await current("guest"), { code: null });
+    assert.deepEqual(await current("host"), { code: null });
     const read = () =>
       http
         .get("/api/v1/" + route)
@@ -120,6 +166,7 @@ test(
     assert.equal(profile.played, 1);
     assert.equal(profile.wins, 1);
     const next = (await post(route + "/rematch").expect(200)).body.data;
+    assert.deepEqual(await current("host"), next);
     const again = (await post(route + "/rematch", "guest").expect(200)).body
       .data;
     assert.equal(again.code, next.code);

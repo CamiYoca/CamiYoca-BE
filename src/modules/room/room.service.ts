@@ -118,6 +118,13 @@ export class Rooms {
   create(actor: Actor, input: unknown, now = Date.now()) {
     return this.snapshot(this.open(actor, input, now), actor.id, now);
   }
+  async current({ id }: Actor, now = Date.now()) {
+    const code = this.active.get(id);
+    const room = code && this.rooms.get(code);
+    if (!room) return { code: null };
+    const state = await this.snapshot(room, id, now);
+    return this.active.get(id) === room.code ? state : { code: null };
+  }
   private open(actor: Actor, input: unknown, now: number) {
     this.free(actor.id);
     if (this.rooms.size >= 500) throw new AppError("Server penuh.", 503);

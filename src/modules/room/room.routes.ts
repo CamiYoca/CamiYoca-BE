@@ -11,6 +11,7 @@ export function roomRouter(rooms: Rooms) {
   });
   const router = Router();
   router.post("/", limit, roomController(rooms, "create"));
+  router.get("/current", roomController(rooms, "current"));
   router.get("/:code", roomController(rooms, "get"));
   router.post("/:code/join", limit, roomController(rooms, "join"));
   router.post("/:code/rematch", limit, roomController(rooms, "rematch"));

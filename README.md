@@ -1,6 +1,6 @@
 # CamiYoca API
 
-Server Express 5, TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/CamiYoca-FE) memiliki alur akun daring opsional. Room dan pertandingan di Android masih simulasi lokal.
+Server Express 5, TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/CamiYoca-FE) mewajibkan login Firebase. Pemain membuat room di server, bergabung dengan kode atau pindai QR, lalu mengirim posisi GPS perangkat selama pertandingan.
 
 ## Menjalankan dan menguji
 
@@ -39,6 +39,7 @@ Mode yang didukung adalah `classic`, `infection`, `freeze`, `closing`, `battle`,
 
 | Permintaan | Kegunaan |
 | --- | --- |
+| GET /rooms/current | Pulihkan room aktif milik akun yang masuk setelah aplikasi dibuka ulang atau koneksi terputus. Respons 200 memuat data room lengkap sesuai hak pemain atau `{"success":true,"data":{"code":null}}` jika keanggotaan berakhir. Permintaan berulang tidak menambah pemain atau mengubah status siap. |
 | POST /rooms/:code/join | Masuk ke lobi. Tiap anggota mendapat indeks avatar unik 0–5. |
 | GET /rooms/:code | Ambil kondisi room dan informasi permainan yang boleh dilihat pengguna ini. |
 | POST /rooms/:code/settings | Host mengirim pengaturan lengkap. Tamu perlu menyatakan siap lagi. |
