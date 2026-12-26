@@ -1,6 +1,6 @@
 # CamiYoca API
 
-Server Express 5, TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/Fe_CamiYoca) memiliki alur akun daring opsional. Room dan pertandingan di Android masih simulasi lokal.
+Server Express 5, TypeScript, Prisma 7 dan PostgreSQL untuk game kejar-kejaran berbasis GPS. [Status produksi](https://camiyoca-be.yanzz.dev/health) memeriksa tabel profil, kesiapan konfigurasi Firebase dan revisi yang terpasang. Klien [Android](https://github.com/CamiYoca/CamiYoca-FE) memiliki alur akun daring opsional. Room dan pertandingan di Android masih simulasi lokal.
 
 ## Menjalankan dan menguji
 

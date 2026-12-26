@@ -17,16 +17,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/CamiYoca/Be_CamiYoca.git"
+    "url": "git+https://github.com/CamiYoca/CamiYoca-BE.git"
   },
   "keywords": [],
   "author": "",
   "license": "UNLICENSED",
   "type": "module",
   "bugs": {
-    "url": "https://github.com/CamiYoca/Be_CamiYoca/issues"
+    "url": "https://github.com/CamiYoca/CamiYoca-BE/issues"
   },
-  "homepage": "https://github.com/CamiYoca/Be_CamiYoca#readme",
+  "homepage": "https://github.com/CamiYoca/CamiYoca-BE#readme",
   "engines": {
     "node": ">=22.12"
   },
